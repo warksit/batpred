@@ -606,3 +606,10 @@ Andrew chose the existing UI-helper split (`sensor.gshp_{dhw,heating}_electrical
 ## Parked 2026-10-28 — upstream: predheat.py reads `volume_temp` without `domain="predheat"`
 
 `predheat.py:575` `self.get_arg("volume_temp", self.get_arg("next_volume_temp", ...))` has no `domain="predheat"`, unlike every other PredHeat arg, so a `volume_temp` under `predheat:` is silently ignored. Workaround: key at top level of apps.yaml (guarded by test_yaml_mum_apps). Candidate one-line upstream PR. Also: `minute_data_age` is the MIN age over all four inputs, so pointing any input at a new entity drops PredHeat to 0 days and `get_historical` returns its default (target 20.0) until that entity has a day of history.
+
+## Parked 2026-11-28 — tomorrow-PV detection only looks at 05:00-07:00, so it is blind all winter
+
+Found while checking whether RD46 could be gated on tomorrow's overflow risk.
+- `_compute_tomorrow_forecast` (`curtailment_plugin.py` ~2343) sets `has_pv` from tomorrow 05:00-07:00 only. Sunrise is 07:46 GMT (2026-11-28), so it returns None every night with no log line. `sensor.predbat_curtailment_tomorrow` has read "Pending" since 2026-11-05 (no recorder history, so when it last held a value is unknown). Any RD46 risk gate that reads it would see "no forecast" all winter.
+- The same 05:00 + 120 min `has_pv` test sits in the keep-offset path (~885) and publishes `reason: no_tomorrow_pv` (zero offset) all winter. That may be the right outcome in winter, but for the wrong reason. Fix candidate for both: scan the whole tomorrow window (or test the Solcast tomorrow total).
+- Tomorrow (2026-11-29) has a free session 10:00-12:00. Predbat plans a 0p grid charge from 22% to 100% by 12:00, right as raw Solcast p90 peaks at 5.8 kW (11:30). That is a full pack at the midday peak: the RD53/Power Up interaction, not RD46. Predbat's calibrated forecast peaks at 4.7 kW, below the 3.68 kW cap plus load, so it may not matter. Worth watching tomorrow.

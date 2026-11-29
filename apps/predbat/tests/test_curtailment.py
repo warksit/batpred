@@ -4568,6 +4568,8 @@ from curtailment_plugin import (
     SESSION_PROTECT_HORIZON_HOURS,
     PREDBAT_SOC_MIN_HELPER,
     PREDBAT_SOC_MAX_HELPER,
+    PRE_PV_OVERFLOW_THRESHOLD_KWH,
+    RD46_CAP_DEADLINE_MINUTE,
 )
 
 
@@ -7780,20 +7782,30 @@ def _soc_max_writes(base):
     return [c[1]["value"] for c in base.services if c[0] == "input_number/set_value" and c[1].get("entity_id") == PREDBAT_SOC_MAX_HELPER]
 
 
-def _rd46_plugin(overnight_target=5.33, dawn_released=False, current=-1, gate="on", override="Off"):
-    """A plugin positioned at the RD46 decision: night, CM enabled, no override.
+RD46_RISK_NIGHT_P90 = 18.86  # overflow_p90 mean 01:00-02:00 BST on 2026-08-21, the RD46 incident morning
+
+
+def _rd46_plugin(overnight_target=5.33, dawn_released=False, current=-1, gate="on", override="Off", overflow_p90=RD46_RISK_NIGHT_P90, minutes_now=4 * 60, rate_import=None):
+    """A plugin positioned at the RD46 decision: pre-dawn on an overflow day, CM
+    enabled, no override, no free import slot ahead.
 
     This is the state in which Predbat plans the cheap-window charge RD46 exists
     to bound. `current` is the helper's existing value, so the write-if-changed
     path is exercised the same way the RD34 rig exercises the export floor.
+
+    The defaults are a REAL risk night (04:00, the 08-21 p90). MockBase starts at
+    12:00 with no overflow, which is exactly the state RD46 now clears in: a
+    fixture left on those defaults would test the uncapped path by accident.
     """
-    base = MockBase()
+    base = MockBase(minutes_now=minutes_now)
+    base.rate_import = dict(rate_import) if rate_import else {}
     base._sensor_overrides["input_boolean.sig_plugin_policy_control"] = gate
     base._sensor_overrides[SIG_OVERRIDE_SELECT] = override
     base._sensor_overrides[PREDBAT_SOC_MAX_HELPER] = current
     plugin = CurtailmentPlugin(base)
     plugin._overnight_target_kwh = overnight_target
     plugin._dawn_released = dawn_released
+    plugin._overflow_p90 = overflow_p90
     plugin._charge_below, plugin._drain_above = 0.5, 0.54
     plugin._policy_override = None
     base.services.clear()
@@ -7822,20 +7834,23 @@ def test_rd46_cap_tracks_the_target_down_through_the_night():
     """Live, not static — this is what kills the 04:00 top-up.
 
     `compute_morning_gap` measures from NOW to sunrise, so the target shrinks as
-    the night burns down (6.76 kWh at 22:00, ~2 kWh by 04:00). A static cap set
-    at dusk would still authorise the pre-dawn top-up; a live one does not.
+    the night burns down (6.76 kWh just after midnight, ~2 kWh by 04:00). A
+    static cap set at midnight would still authorise the pre-dawn top-up; a live
+    one does not. (The cap is only live from midnight: before it the dawn latch
+    is still set from the day just ended, or the noon deadline applies.)
     """
-    plugin, base = _rd46_plugin(overnight_target=6.76)
+    plugin, base = _rd46_plugin(overnight_target=6.76, minutes_now=30)
     plugin._publish_dispatch_policy(False, floor_kwh=0.54, soc_kwh=7.0, soc_max=18.08)
     early = _soc_max_writes(base)[-1]
 
     base._sensor_overrides[PREDBAT_SOC_MAX_HELPER] = early
     plugin._overnight_target_kwh = 2.04
+    base.minutes_now = 4 * 60
     base.services.clear()
     plugin._publish_dispatch_policy(False, floor_kwh=0.54, soc_kwh=7.0, soc_max=18.08)
     late = _soc_max_writes(base)[-1]
 
-    assert abs(early - 6.76) < 0.01, "22:00 cap must be 6.76, got {}".format(early)
+    assert abs(early - 6.76) < 0.01, "00:30 cap must be 6.76, got {}".format(early)
     assert abs(late - 2.04) < 0.01, "04:00 cap must be 2.04, got {}".format(late)
     assert late < early, "the cap must SHRINK across the night, got {} then {}".format(early, late)
     print("  test_rd46_cap_tracks_the_target_down_through_the_night: PASSED ({:.2f} -> {:.2f} kWh)".format(early, late))
@@ -7898,6 +7913,89 @@ def test_rd46_cap_cleared_once_pv_meets_load():
     assert plugin._cm_controlling is False, "precondition: this is the fits-day path where CM never drives"
     assert writes and writes[-1] == 0.0, "once PV meets load the cap must clear so solar can fill the pack, got {}".format(writes)
     print("  test_rd46_cap_cleared_once_pv_meets_load: PASSED")
+
+
+def _rd46_cap_written(**kwargs):
+    """Run one RD46 decision on a fresh rig and return the value written (None = no write)."""
+    plugin, base = _rd46_plugin(**kwargs)
+    plugin._publish_dispatch_policy(False, floor_kwh=0.54, soc_kwh=12.82, soc_max=18.08)
+    assert plugin._cm_controlling is False, "precondition: CM must be stood down on this path"
+    writes = _soc_max_writes(base)
+    return writes[-1] if writes else None
+
+
+def test_rd46_cap_cleared_on_a_no_overflow_day():
+    """No overflow, no CM (RD50) — and that includes CM's cap on Predbat.
+
+    Replays 2026-11-28 09:05 GMT. PV forecast 1.6 kWh for the day, so measured PV
+    never met load and the dawn latch never fired. A Solcast refresh moved the
+    forecast "sunrise" to ~10:00, `morning_gap` collapsed 44 -> 2.0 kWh and the
+    target to 6.2 kWh, below the 12.82 kWh in the pack. Predbat, unable to refill
+    in the 13:00 cheap window, froze the pack and ran ~2.5 kW of load off the grid
+    at 27.45p for half an hour. overflow_p90 that day was 0.0 all day: there was
+    nothing for the cap to defend.
+    """
+    replay = dict(overnight_target=6.2, minutes_now=9 * 60 + 5)
+    assert abs(_rd46_cap_written(overflow_p90=RD46_RISK_NIGHT_P90, **replay) - 6.2) < 0.01, "precondition: on a risk day the 09:05 state DOES cap at 6.2"
+    got = _rd46_cap_written(overflow_p90=0.0, **replay)
+    assert got == 0.0, "a zero-overflow day must CLEAR the cap (0 = disabled), got {}".format(got)
+    print("  test_rd46_cap_cleared_on_a_no_overflow_day: PASSED")
+
+
+def test_rd46_risk_gate_is_the_pre_pv_drain_threshold():
+    """The cap arms on the SAME forecast-overflow bar as the pre-PV drain: both ask
+    "is there enough p90 overflow tomorrow-morning to defend headroom for?". One
+    constant, so the two pre-dawn instruments cannot disagree about a day."""
+    below = _rd46_cap_written(overflow_p90=PRE_PV_OVERFLOW_THRESHOLD_KWH - 0.01)
+    at = _rd46_cap_written(overflow_p90=PRE_PV_OVERFLOW_THRESHOLD_KWH)
+    assert below == 0.0, "just under the threshold must clear, got {}".format(below)
+    assert at is not None and abs(at - 5.33) < 0.01, "at the threshold the cap must be the target 5.33, got {}".format(at)
+    print("  test_rd46_risk_gate_is_the_pre_pv_drain_threshold: PASSED")
+
+
+def test_rd46_cap_cleared_from_noon():
+    """The backstop for days the dawn latch never fires.
+
+    The latch needs measured PV >= load, which a winter day may never deliver, and
+    left alone the cap then lives all day — into the 13:00 cheap window, where it
+    distorts the plan (11-28) or writes a solar-blocking cut-off. Stateless and
+    clock-based so a forecast refresh cannot move it and a deploy cannot lose it.
+    """
+    before = _rd46_cap_written(minutes_now=RD46_CAP_DEADLINE_MINUTE - 5)
+    after = _rd46_cap_written(minutes_now=RD46_CAP_DEADLINE_MINUTE)
+    assert before is not None and abs(before - 5.33) < 0.01, "precondition: 11:55 on a risk day is still capped, got {}".format(before)
+    assert after == 0.0, "from the deadline the cap must clear, got {}".format(after)
+    assert RD46_CAP_DEADLINE_MINUTE == 12 * 60, "deadline moved: {}".format(RD46_CAP_DEADLINE_MINUTE)
+    print("  test_rd46_cap_cleared_from_noon: PASSED")
+
+
+def test_rd46_cap_cleared_when_a_free_import_slot_is_ahead():
+    """A free session is the charge window the cap must never bound.
+
+    Replays 2026-11-29 06:25 GMT: cap 6.38 kWh (35%), overflow_p90 1.24 kWh, a
+    Power Up 10:00-12:00 at 0p. Every charge limit in Predbat's plan sat at 34-35%
+    and it planned Demand through the session instead of the 0p fill to 100% it
+    had planned the day before. ~11 kWh of free energy against a 1.24 kWh p90
+    overflow worth ~15p of export. This is also RD46's own named hazard: a daytime
+    charge window with the cap set writes a low cut-off and blocks solar.
+    """
+    free_session = {m: 0.0 for m in range(10 * 60, 12 * 60)}
+    free_session.update({m: 27.45 for m in range(7 * 60, 10 * 60)})
+    replay = dict(overnight_target=6.38, overflow_p90=1.24, minutes_now=6 * 60 + 25)
+    priced = {m: 27.45 for m in range(7 * 60, 12 * 60)}
+    assert abs(_rd46_cap_written(rate_import=priced, **replay) - 6.38) < 0.01, "precondition: without the free slot the 06:25 state caps at 6.38"
+    got = _rd46_cap_written(rate_import=free_session, **replay)
+    assert got == 0.0, "a free import slot ahead must CLEAR the cap, got {}".format(got)
+    print("  test_rd46_cap_cleared_when_a_free_import_slot_is_ahead: PASSED")
+
+
+def test_rd46_a_free_slot_already_past_does_not_clear():
+    """Only slots from NOW on count — a session that ended at 02:00 is no reason to
+    lift a 04:00 cap, and a missing rate is not a free one."""
+    past = {m: 0.0 for m in range(60, 120)}
+    got = _rd46_cap_written(rate_import=past)
+    assert got is not None and abs(got - 5.33) < 0.01, "a free slot in the past must not clear the cap, got {}".format(got)
+    print("  test_rd46_a_free_slot_already_past_does_not_clear: PASSED")
 
 
 def test_rd46_cap_not_rewritten_when_unchanged():
@@ -10296,6 +10394,11 @@ def run_curtailment_tests(my_predbat=None):
         test_rd46_cap_cleared_when_cm_takes_the_wheel,
         test_rd46_cap_cleared_under_a_manual_override_that_drives_cm,
         test_rd46_cap_cleared_once_pv_meets_load,
+        test_rd46_cap_cleared_on_a_no_overflow_day,
+        test_rd46_risk_gate_is_the_pre_pv_drain_threshold,
+        test_rd46_cap_cleared_from_noon,
+        test_rd46_cap_cleared_when_a_free_import_slot_is_ahead,
+        test_rd46_a_free_slot_already_past_does_not_clear,
         test_rd46_cap_not_rewritten_when_unchanged,
         test_rd46_no_cap_written_while_the_target_is_unknown,
         test_rd46_charge_limit_maps_to_the_solar_blocking_register,

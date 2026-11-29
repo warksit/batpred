@@ -354,6 +354,8 @@ PREDBAT_SOC_MIN_HELPER = "input_number.predbat_best_soc_min"
 # CM drives" — post-RD45 CM stands down on low-overflow days and never takes
 # the wheel to clear it.
 PREDBAT_SOC_MAX_HELPER = "input_number.predbat_best_soc_max"
+# RD46 backstop: the cap never outlives local noon, whatever the dawn latch says.
+RD46_CAP_DEADLINE_MINUTE = 12 * 60
 
 # How far ahead of a joined saving session the export reserve arms (hours).
 #
@@ -3476,7 +3478,7 @@ class CurtailmentPlugin(PredBatPlugin):
     def _predbat_charge_cap_kwh(self, cm_enabled=True):
         """What `best_soc_max` should hold this cycle. 0 = uncapped, None = leave alone.
 
-        Cleared (0) in three cases, any one of which is sufficient:
+        Cleared (0) in six cases, any one of which is sufficient:
 
           * **CM is driving.** The cap bounds EVERY charge window in the plan, so
             left set on an overflow day Predbat would not plan to fill from PV —
@@ -3499,10 +3501,46 @@ class CurtailmentPlugin(PredBatPlugin):
             it is the same one-way daily latch RD34 clears the export floor on.
           * **CM is disabled.** A disabled CM will never dump anything, so it has
             no business constraining Predbat's plan.
+          * **No overflow to defend (RD50).** The cap exists to keep dawn headroom
+            for a curtailment day. Below the pre-PV drain's own forecast bar
+            (`PRE_PV_OVERFLOW_THRESHOLD_KWH` of p90) there is none, and capping
+            Predbat anyway is CM constraining it on a no-curtailment day — live
+            2026-11-28 09:05, a 1.6 kWh PV day, cost a half-hour charge freeze at
+            27.45p. `_overflow_p90` is TODAY's integral, which from midnight is the
+            coming solar day; a stale or not-yet-refreshed value reads low, so the
+            gate fails OPEN (stock Predbat behaviour), never closed.
+          * **Local noon has passed.** The dawn latch needs measured pv >= load, which
+            a winter day may never deliver. Stateless and clock-based so neither a
+            forecast refresh nor a deploy can move it.
+          * **A free import slot lies ahead today.** A 0p session is the one charge
+            window the cap must never bound (2026-11-29: a 35% cap turned a planned
+            0p fill to 100% into Demand), and a daytime charge window under the cap
+            is the solar-blocking hazard above.
         """
         if not cm_enabled or self._cm_controlling or self._dawn_released:
             return 0.0
+        if float(self._overflow_p90 or 0.0) < PRE_PV_OVERFLOW_THRESHOLD_KWH:
+            return 0.0
+        minutes_now = int(getattr(self.base, "minutes_now", 0) or 0)
+        if minutes_now >= RD46_CAP_DEADLINE_MINUTE:
+            return 0.0
+        if self._free_import_ahead_today(minutes_now):
+            return 0.0
         return self._overnight_target_kwh
+
+    def _free_import_ahead_today(self, minutes_now):
+        """True if Predbat's import rates hold a slot at or below 0p from now to midnight.
+
+        `rate_import` is keyed by absolute minute of today (octopus.py writes free
+        sessions straight into it). A MISSING minute is unknown, not free — Predbat's
+        own `.get(minute, 0)` default would read every gap as a free session.
+        """
+        rates = getattr(self.base, "rate_import", None) or {}
+        for minute in range(max(0, minutes_now), 24 * 60):
+            rate = rates.get(minute)
+            if rate is not None and rate <= 0:
+                return True
+        return False
 
     def _publish_dispatch_policy_impl(self, plugin_active, floor_kwh, soc_kwh, soc_max):
         """RD9 (v30): decide the dispatch policy + sell floor from the split-threshold
