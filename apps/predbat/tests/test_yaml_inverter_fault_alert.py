@@ -478,6 +478,48 @@ def test_household_alert_is_not_critical():
     print("PASS  household: normal priority, not critical")
 
 
+# Sigenergy ESS 2.0 stores enum keys ("running", "environmental_abnormality") where
+# 1.x stored English labels ("Running", "Environmental Abnormality"). Until the
+# upgrade is done, the alert has to read both, or 2.x silently stops every alert.
+SPELLINGS = (
+    ("Running", "running"),
+    ("Shutdown", "shutdown"),
+    ("Environmental Abnormality", "environmental_abnormality"),
+    ("Standby", "standby"),
+    ("Fault", "fault"),
+)
+
+
+def test_both_integration_spellings_diagnose_alike():
+    """Each 1.x label and its 2.x key give the same diagnosis and the same severity."""
+    variables = _actions(_load())[0]["variables"]
+    for old, new in SPELLINGS:
+        for disch in (0.0, 9.6):
+            a = _render_block(variables, _mock(running=old, disch=disch), _ages())
+            b = _render_block(variables, _mock(running=new, disch=disch), _ages())
+            assert a["is_protective"] == b["is_protective"], f"{old}/{new}: is_protective {a['is_protective']} vs {b['is_protective']}"
+            if old == "Fault":
+                # Unmatched states fall to the catch-all, which quotes the raw state.
+                assert a["fault_type"] == "SIG Inverter Fault (Fault) - check inverter.", a["fault_type"]
+                assert b["fault_type"] == "SIG Inverter Fault (fault) - check inverter.", b["fault_type"]
+            else:
+                assert a["fault_type"] == b["fault_type"], f"{old}/{new} disch={disch}: {a['fault_type']!r} vs {b['fault_type']!r}"
+    # Guard the guard: the 2.x key must reach a specific branch, not the catch-all.
+    b = _render_block(variables, _mock(running="environmental_abnormality"), _ages())
+    assert b["fault_type"].startswith("SIG Environmental Abnormality - grid voltage"), b["fault_type"]
+    assert str(b["is_protective"]) == "True", b["is_protective"]
+    print("PASS  spellings: 1.x labels and 2.x keys diagnose identically")
+
+
+def test_state_trigger_accepts_both_spellings():
+    """The leave-Running trigger must fire on 1.x labels AND 2.x keys."""
+    trig = next(t for t in _triggers(_load()) if t.get("entity_id") == RUNNING_STATE and t.get("trigger", t.get("platform")) == "state")
+    assert sorted(trig["from"]) == ["Running", "running"], trig["from"]
+    expected = sorted(x for old, new in SPELLINGS if old != "Running" for x in (old, new))
+    assert sorted(trig["to"]) == expected, trig["to"]
+    print("PASS  trigger: from/to list both spellings")
+
+
 def main():
     for t in (
         test_dead_meter_alerts_the_people_on_site,
@@ -499,6 +541,8 @@ def main():
         test_open_limits_with_a_live_meter_do_not_blame_the_meter,
         test_protective_states_unchanged,
         test_critical_sound_only_for_genuine_faults,
+        test_both_integration_spellings_diagnose_alike,
+        test_state_trigger_accepts_both_spellings,
     ):
         t()
     print("test_yaml_inverter_fault_alert: ALL PASSED")

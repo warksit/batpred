@@ -30,7 +30,10 @@ max_exceeded: silent
 trigger:
   - platform: state
     entity_id: sensor.sigen_plant_plant_running_state
-    to: "Shutdown"
+    # Both spellings: Sigenergy ESS 1.x "Shutdown", 2.x "shutdown".
+    to:
+      - "Shutdown"
+      - "shutdown"
     for:
       minutes: 4
 
@@ -39,7 +42,9 @@ action:
       until:
         - condition: state
           entity_id: sensor.sigen_plant_plant_running_state
-          state: "Running"
+          state:
+            - "Running"
+            - "running"
       sequence:
         - service: notify.mobile_app_andrew_iphone
           data:
