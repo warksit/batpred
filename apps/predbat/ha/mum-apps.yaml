@@ -536,8 +536,8 @@ pred_bat:
     heat_min_power: 9000
     flow_temp: 35              # PLACEHOLDER — read real value off GSHP display next visit
     flow_difference_target: 5
-    heat_loss_watts: 130       # Mar 2026: 426 kWh elec x 3.5 COP / 31d ≈ 2.0 kW at dT≈15C
+    heat_loss_watts: 269       # 2026-12-17 fit: 30 days CH-only elec vs (indoor-outdoor), E=1.43*dT-2.09 kWh/day, r=0.92, x COP 4.5. Was 130 (forecast ~half the meter)
     heat_loss_degrees: 0.03    # default; calibrate from indoor cooling curve next cold spell
-    heat_gain_static: 200
+    heat_gain_static: 391      # 2026-12-17 fit intercept (balance point dT 1.5C). Was 200
     heat_output: 55000         # UFH at dT50; water 35 / room 21 -> correction ~0.2 -> ~11 kW emitted
     heat_volume: 300           # buffer (~200? check label) + UFH loops ~100 L; tune to cycle lengths
