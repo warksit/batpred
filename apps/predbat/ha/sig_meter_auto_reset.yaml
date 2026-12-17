@@ -1,0 +1,179 @@
+# SIG Meter Auto Reset — MIRROR of the live automation (id 1793812373710).
+#
+# Created directly in HA around 2026-11-22 and never committed; pulled into the
+# repo 2026-12-17 when a full-replacement deploy of sig_inverter_fault_alert
+# would otherwise have silently deleted the hand-off to this automation.
+#
+# Owns the dead-meter case end to end: power-cycles the grid meter through the
+# Shelly in the tack-room FCU (switch.shed_sig_grid_meter, 30 s auto-ON), checks
+# for a fresh reading, rate-limits to one reset an hour, and tells the household
+# (non-critical) only when they need to act or when it has fixed itself.
+# sig_inverter_fault_alert stops on meter_dead so nobody is paged twice.
+#
+# The staleness test in the trigger is the THIRD copy of grid-meter liveness:
+# see the Duplicate-logic index in REQUIREMENTS.md and
+# test_yaml_inverter_fault_alert.test_trigger_and_variable_agree.
+#
+# IMPORTANT: Update and commit this file before changing the automation in HA.
+
+id: '1793812373710'
+alias: SIG Meter Auto Reset
+description: 'When the grid meter goes stale (same test as SIG Inverter Fault Alert''s meter_stale trigger: grid reading unchanged >6 min while the plant still polls, held 2 min), power-cycle it via the Shelly in the tack-room FCU (switch.shed_sig_grid_meter). The Shelly''s own auto-ON (30 s) turns it back on, so only ''off'' is sent. Verifies recovery, rate-limited to one auto-reset per hour, notifies Andrew and the household on success. Household is asked to cycle the FCU by hand only if the Shelly is unreachable.'
+triggers:
+- for:
+    minutes: 2
+  trigger: template
+  value_template: '{% set grid_age = (now() - states.sensor.sigen_plant_grid_active_power.last_changed).total_seconds() %}{% set poll_age = [(now() - states.sensor.sigen_plant_pv_power.last_changed).total_seconds(), (now() - states.sensor.sigen_plant_battery_power.last_changed).total_seconds()] | min %}{{ grid_age > 360 and poll_age < 120 }}'
+conditions: []
+actions:
+- variables:
+    last_reset_ts: '{{ state_attr(''input_datetime.sig_meter_last_auto_reset'', ''timestamp'') | float(0) }}'
+    recently_reset: '{{ (now().timestamp() - last_reset_ts) < 3600 }}'
+    stale_min: '{{ ((now() - states.sensor.sigen_plant_grid_active_power.last_changed).total_seconds() / 60) | round(0) }}'
+- alias: Shelly unreachable - ask household to cycle the FCU
+  if:
+  - condition: state
+    entity_id: switch.shed_sig_grid_meter
+    state:
+    - unavailable
+    - unknown
+  then:
+  - action: notify.mobile_app_andrew_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: 1
+            name: default
+            volume: 0.5
+      message: Grid meter stale for {{ stale_min }} min and the Shelly (switch.shed_sig_grid_meter) is unreachable, so it cannot be reset remotely. Household asked to cycle the FCU in the tack room.
+      title: SIG Meter - auto-reset impossible
+  - action: notify.mobile_app_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: '0'
+            name: default
+            volume: 0.5
+      message: 'The electricity meter has stopped talking to the battery system and can''t be reset automatically. Nothing is at risk. What to do: in the tack room, switch off the switch that powers the meter, wait about 30 seconds, switch it back on, and give it a few minutes. Andrew has the alert too.'
+      title: Middlemuir solar - needs a look
+  - action: notify.mobile_app_shona_s_ipad
+    data:
+      data:
+        push:
+          sound:
+            critical: '0'
+            name: default
+            volume: 0.5
+      message: 'The electricity meter has stopped talking to the battery system and can''t be reset automatically. Nothing is at risk. What to do: in the tack room, switch off the switch that powers the meter, wait about 30 seconds, switch it back on, and give it a few minutes. Andrew has the alert too.'
+      title: Middlemuir solar - needs a look
+  - stop: Shelly unreachable
+- alias: Rate limit - already auto-reset within the hour
+  if:
+  - condition: template
+    value_template: '{{ recently_reset }}'
+  then:
+  - action: notify.mobile_app_andrew_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: 1
+            name: default
+            volume: 0.5
+      message: Grid meter stale for {{ stale_min }} min, less than an hour after an auto-reset (last at {{ states('input_datetime.sig_meter_last_auto_reset') }}). Not resetting again automatically. Household asked to cycle the FCU in the tack room.
+      title: SIG Meter - dead again
+  - action: notify.mobile_app_iphone
+    data:
+      title: Middlemuir solar - needs a look
+      message: 'The electricity meter has stopped talking to the battery system again, shortly after resetting itself, so it won''t retry automatically. Nothing is at risk. What to do: in the tack room, switch off the switch that powers the meter, wait about 30 seconds, switch it back on, and give it a few minutes. Andrew has the alert too.'
+      data:
+        push:
+          sound:
+            name: default
+            critical: '0'
+            volume: 0.5
+  - action: notify.mobile_app_shona_s_ipad
+    data:
+      title: Middlemuir solar - needs a look
+      message: 'The electricity meter has stopped talking to the battery system again, shortly after resetting itself, so it won''t retry automatically. Nothing is at risk. What to do: in the tack room, switch off the switch that powers the meter, wait about 30 seconds, switch it back on, and give it a few minutes. Andrew has the alert too.'
+      data:
+        push:
+          sound:
+            name: default
+            critical: '0'
+            volume: 0.5
+  - stop: Rate limited
+- action: input_datetime.set_datetime
+  data:
+    timestamp: '{{ now().timestamp() }}'
+  target:
+    entity_id: input_datetime.sig_meter_last_auto_reset
+- variables:
+    reset_ts: '{{ now().timestamp() }}'
+- action: switch.turn_off
+  alias: Power off the meter - Shelly auto-ON restores it after 30 s
+  target:
+    entity_id: switch.shed_sig_grid_meter
+- alias: Wait for a fresh grid reading after power returns
+  continue_on_timeout: true
+  timeout:
+    minutes: 5
+  wait_template: '{{ as_timestamp(states.sensor.sigen_plant_grid_active_power.last_changed) > (reset_ts | float + 30) }}'
+- else:
+  - alias: Safety net if Shelly lost its auto-ON config
+    if:
+    - condition: state
+      entity_id: switch.shed_sig_grid_meter
+      state: 'off'
+    then:
+    - action: switch.turn_on
+      target:
+        entity_id: switch.shed_sig_grid_meter
+  - action: notify.mobile_app_andrew_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: 1
+            name: default
+            volume: 0.5
+      message: Grid meter power-cycled via the Shelly but no fresh reading within 5 min. Shelly now {{ states('switch.shed_sig_grid_meter') }}. Needs a look.
+      title: SIG Meter - auto-reset FAILED
+  if:
+  - condition: template
+    value_template: '{{ wait.completed }}'
+  then:
+  - action: notify.mobile_app_andrew_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: '0'
+            name: default
+            volume: 0.5
+      message: Grid meter was stale for {{ stale_min }} min. Power-cycled via the Shelly; readings back after {{ (now().timestamp() - reset_ts | float) | round(0) }} s.
+      title: SIG Meter - auto-reset OK
+  - action: notify.mobile_app_iphone
+    data:
+      data:
+        push:
+          sound:
+            critical: '0'
+            name: default
+            volume: 0.5
+      message: The electricity meter stopped talking to the battery system and has reset itself automatically. Everything is back to normal - nothing for you to do.
+      title: Middlemuir solar
+  - action: notify.mobile_app_shona_s_ipad
+    data:
+      data:
+        push:
+          sound:
+            critical: '0'
+            name: default
+            volume: 0.5
+      message: The electricity meter stopped talking to the battery system and has reset itself automatically. Everything is back to normal - nothing for you to do.
+      title: Middlemuir solar
+max_exceeded: silent
+mode: single

@@ -19,7 +19,10 @@ description: >-
   like 100-sec Environmental Abnormality events) OR active_power stuck near zero for
   2+ minutes (meter communication fault with SIG still Running).
   Benign G99 states (Shutdown/Environmental/Standby) use non-critical sound;
-  genuine faults use critical.
+  genuine faults use critical. AC-power trigger is suppressed only when
+  |battery_power| > 0.2 kW AND the grid CT updated <30s ago (live CT reports every
+  ~5s). 2026-11-22 14:17: CT froze at 0.0 for ~5 min, plant dropped grid charge to
+  PV-only, AC read 0 - a real dropout that must still alert.
 mode: single
 max_exceeded: silent
 
@@ -46,6 +49,7 @@ triggers:
   # Catches meter comm fault (SIG still Running but active_power stuck near zero)
   - trigger: numeric_state
     entity_id: sensor.sigen_inverter_active_power
+    id: ac_power_zero
     above: -0.01
     below: 0.01
     for:
@@ -183,6 +187,39 @@ actions:
       soc: "{{ states('sensor.sigen_plant_battery_state_of_charge') }}"
       pv: "{{ states('sensor.sigen_plant_pv_power') }}"
 
+  # 2026-11-22 (live edit, pulled into the repo 2026-12-17). DC-coupled PV straight
+  # into the battery with the house on grid reads AC output 0 while the battery is
+  # busy, which tripped the ac_power_zero trigger. Suppress ONLY when the battery is
+  # visibly moving AND the grid CT is live (<30 s): at 14:17 the CT froze at 0.0,
+  # the plant fell back to PV-only and AC read 0 - a real dropout that must alert.
+  - alias: "AC ~0, battery moving AND grid CT live = DC-coupled PV->battery, not idle"
+    if:
+      - condition: trigger
+        id: ac_power_zero
+      - condition: or
+        conditions:
+          - condition: numeric_state
+            entity_id: sensor.sigen_plant_battery_power
+            above: 0.2
+          - condition: numeric_state
+            entity_id: sensor.sigen_plant_battery_power
+            below: -0.2
+      - condition: template
+        value_template: "{{ grid_age_s | float(999) < 30 }}"
+    then:
+      - stop: "Battery is charging/discharging - inverter not idle (2026-11-22: PV First charging with house on grid reads AC 0)"
+
+  # A dead meter belongs to automation.sig_meter_auto_reset (ha/sig_meter_auto_reset.yaml),
+  # which power-cycles it via the tack-room Shelly and tells the household only if
+  # they have to act. Stopping here keeps one owner and one set of notifications.
+  # household_message above is now unused; kept to match the live config.
+  - alias: "Meter dead is owned by SIG Meter Auto Reset"
+    if:
+      - condition: template
+        value_template: "{{ meter_dead }}"
+    then:
+      - stop: "Meter dead - handled by automation.sig_meter_auto_reset"
+
   # 2026-08-13 05:55. Pre-dawn, SOC 3.4%, Predbat freezing on purpose: the inverter
   # sat idle as instructed, the numeric_state trigger fired, and this paged Andrew
   # on the CRITICAL channel with "Meter Communication Fault" — while the SAME trace
@@ -213,37 +250,3 @@ actions:
             name: "default"
             critical: "{{ 0 if is_protective else 1 }}"
             volume: 0.5
-
-  # A dead meter is the ONE fault only someone on site can clear, so it is the
-  # one that goes to the household as well. Everything else here (battery
-  # clamps, G99 disconnects, Predbat freezes) is remote-actionable and would be
-  # pure noise on their phones.
-  #
-  # NOT critical, unlike Andrew's copy: critical overrides silent mode and Do
-  # Not Disturb, and this can fire at 03:00 as easily as at noon. Nothing is
-  # damaged by a meter that cannot count, and export revenue is unaffected
-  # (Octopus meters that independently) — so it can wait until morning.
-  - if:
-      - condition: template
-        value_template: "{{ meter_dead }}"
-    then:
-      - action: notify.mobile_app_iphone
-        data:
-          title: "Middlemuir solar — needs a look"
-          message: "{{ household_message }}"
-          data:
-            push:
-              sound:
-                name: "default"
-                critical: "0"
-                volume: 0.5
-      - action: notify.mobile_app_shona_s_ipad
-        data:
-          title: "Middlemuir solar — needs a look"
-          message: "{{ household_message }}"
-          data:
-            push:
-              sound:
-                name: "default"
-                critical: "0"
-                volume: 0.5

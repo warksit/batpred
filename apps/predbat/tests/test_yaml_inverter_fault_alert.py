@@ -252,15 +252,18 @@ def test_intended_freeze_sends_no_notification_at_all():
             return False
         return any("stop" in s for s in step.get("then", []) if isinstance(s, dict))
 
-    stops = [a for a in actions if _has_stop(a)]
-    assert stops, "actions must contain a stop that aborts on an intended freeze"
-    guard = stops[0].get("if") or []
-    guard_text = " ".join(str(c.get("value_template", "")) for c in guard)
-    assert "intended_freeze" in guard_text, f"the stop must be guarded on intended_freeze, got: {guard_text}"
-    assert "meter_dead" in guard_text, f"a real dead meter DURING a freeze must still alert, got: {guard_text}"
+    # Selected by GUARD, not position: `stops[0]` re-pointed at the 2026-11-22
+    # ac_power_zero stop the moment that was pulled in ahead of this one.
+    def _guard_text(step):
+        return " ".join(str(c.get("value_template", "")) for c in (step.get("if") or []))
+
+    stops = [(i, a) for i, a in enumerate(actions) if _has_stop(a) and "intended_freeze" in _guard_text(a)]
+    assert len(stops) == 1, f"expected exactly one stop guarded on intended_freeze, got {len(stops)}"
+    stop_idx, step = stops[0]
+    guard_text = _guard_text(step)
+    assert guard_text == "{{ intended_freeze and not meter_dead }}", f"the freeze stop must yield to a dead meter, got: {guard_text}"
 
     # The stop must come before any notify, or it stops nothing.
-    stop_idx = next(i for i, a in enumerate(actions) if _has_stop(a))
     notify_idx = next(i for i, a in enumerate(actions) if isinstance(a, dict) and str(a.get("action", "")).startswith("notify"))
     assert stop_idx < notify_idx, f"stop at {stop_idx} must precede the notify at {notify_idx}"
     print("PASS  intended freeze aborts before notifying, and still alerts on a dead meter")
@@ -344,6 +347,10 @@ def test_trigger_and_variable_agree():
     variable. Render both over the same cases and assert they never disagree —
     the RD22 sell-clamp shipped with one of two copies fixed (2026-08-06)."""
     trig_tmpl = _meter_trigger(_load())["value_template"]
+    # Third copy (2026-12-17): automation.sig_meter_auto_reset fires on the same test.
+    with open(os.path.join(HERE, "..", "ha", "sig_meter_auto_reset.yaml")) as f:
+        reset_auto = yaml.safe_load(f)
+    reset_tmpl = next(t for t in _triggers(reset_auto) if t.get("trigger", t.get("platform")) == "template")["value_template"]
     variables = _actions(_load())[0]["variables"]
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     for grid_age, poll_age in ((2175, 2), (5, 1), (3000, 3000), (361, 119), (359, 121), (359, 1), (361, 1), (700, 60)):
@@ -352,8 +359,9 @@ def test_trigger_and_variable_agree():
         ctx = {"states": _States(states, ages), "is_state": lambda e, v: states.get(e) == v, "now": lambda: NOW}
         trig = env.from_string(trig_tmpl).render(**ctx).strip().lower() == "true"
         var = _render_block(variables, states, ages)["meter_dead"]
-        assert trig == var, f"grid_age={grid_age} poll_age={poll_age}: trigger says {trig}, variable says {var}"
-    print("PASS  duplicate-logic: meter_stale trigger and meter_dead variable agree on all 8 cases")
+        reset = env.from_string(reset_tmpl).render(**ctx).strip().lower() == "true"
+        assert trig == var == reset, f"grid_age={grid_age} poll_age={poll_age}: trigger {trig}, variable {var}, auto-reset trigger {reset}"
+    print("PASS  duplicate-logic: meter_stale trigger, meter_dead variable and the auto-reset trigger agree on all 8 cases")
 
 
 def test_meter_declared_dead_at_six_minutes():
@@ -376,106 +384,51 @@ HOUSEHOLD_SERVICES = ("notify.mobile_app_iphone", "notify.mobile_app_shona_s_ipa
 ANDREW_SERVICE = "notify.mobile_app_andrew_iphone"
 
 
-def _household_branch(auto):
-    """The `if meter_dead` block that notifies the people on site.
-
-    Keyed on the GUARD, not on position. It used to return the first step
-    containing an `if`, which silently re-pointed at the 2026-08-13
-    intended-freeze stop guard the moment that was added ahead of it — the
-    household assertions then ran against a branch with no notifies at all.
-    Selecting on `meter_dead` keeps the test non-tautological: it still has to
-    prove that the DEAD-METER branch is the one reaching the household.
-    """
-    for step in _actions(auto):
-        guard = step.get("if") if isinstance(step, dict) else None
-        if not guard:
-            continue
-        text = " ".join(str(c.get("value_template", "")) for c in guard)
-        if "meter_dead" in text and "intended_freeze" not in text:
-            return step
-    raise AssertionError("no `if meter_dead` branch — the on-site household is never notified")
-
-
 def _notify_targets(steps):
+    """Notify services called by a list of action steps."""
     return [s.get("action") for s in steps if str(s.get("action", "")).startswith("notify.")]
 
 
-def test_dead_meter_alerts_the_people_on_site():
-    """Only someone AT the property can fix a meter comms fault, so a dead meter
-    must reach the household, not just the person who maintains the system.
+def _stop_guard(auto, needle):
+    """Index and step of the `if ... then: stop` block whose guard mentions needle."""
+    for i, step in enumerate(_actions(auto)):
+        guard = step.get("if") if isinstance(step, dict) else None
+        if guard and needle in str(guard) and any("stop" in t for t in step.get("then", [])):
+            return i, step
+    raise AssertionError(f"no stop guard on {needle!r}")
 
-    2026-08-10: the fault ran from 08:23 with the one alert target being a phone
-    that was not on site. Deliberately scoped to the meter branch — see
-    test_other_faults_stay_with_the_maintainer."""
-    branch = _household_branch(_load())
-    targets = _notify_targets(branch["then"])
+
+def test_dead_meter_is_handed_to_the_auto_reset():
+    """Since 2026-11-22 automation.sig_meter_auto_reset owns a dead meter: it
+    power-cycles it via the tack-room Shelly and tells the household only when
+    they must act. This alert must stop on meter_dead BEFORE Andrew's notify and
+    must never notify the household itself, or a dead meter pages twice."""
+    auto = _load()
+    idx, step = _stop_guard(auto, "'{{ meter_dead }}'")
+    assert [c.get("value_template") for c in step["if"]] == ["{{ meter_dead }}"], step["if"]
+    notify_idx = next(i for i, s in enumerate(_actions(auto)) if s.get("action") == ANDREW_SERVICE)
+    assert idx < notify_idx, f"meter_dead stop at {idx} must precede Andrew's notify at {notify_idx}"
+    every = _notify_targets(_actions(auto)) + [t for s in _actions(auto) for t in _notify_targets(s.get("then", []))]
     for svc in HOUSEHOLD_SERVICES:
-        assert svc in targets, f"{svc} must be notified for a dead meter, got {targets}"
-    print("PASS  household: dead meter reaches both on-site devices")
+        assert svc not in every, f"{svc} is the auto-reset's to notify, not this alert's: {every}"
+    print("PASS  meter dead: stops before any notify; household left to sig_meter_auto_reset")
 
 
-def test_other_faults_stay_with_the_maintainer():
-    """A clamped battery, a G99 disconnect or a Predbat freeze are not on-site
-    actionable — routing those to the household is pure noise, and noise is how
-    the real 2026-07-28 lockout got dismissed."""
-    branch = _household_branch(_load())
-    cond = str(branch["if"])
-    assert "meter_dead" in cond, f"the household branch must be gated on meter_dead alone, got {cond}"
-    assert "is_clamped" not in cond and "is_protective" not in cond, f"must not widen beyond the meter fault: {cond}"
-    print("PASS  household: gated on meter_dead only")
-
-
-def test_household_message_is_actionable_not_diagnostic():
-    """Andrew's message names registers and Sub1G links. That text is useless to
-    someone being asked to go and look at the meter — and jargon they cannot act
-    on trains them to ignore the alert."""
-    ctx = _render_block(_actions(_load())[0]["variables"], _mock(running="Running"), _ages(grid_age=2175, poll_age=2))
-    msg = ctx["household_message"]
-    for jargon in ("Sub1G", "CT", "DERIVED", "curtailment", "Modbus", "kW"):
-        assert jargon not in msg, f"household message must not contain {jargon!r}: {msg}"
-    assert "meter" in msg.lower(), f"must say what is wrong: {msg}"
-    assert "Andrew" in msg, f"must tell her he already knows, so she does not have to relay it: {msg}"
-    print("PASS  household: message is plain and actionable")
-
-
-def test_household_message_names_the_actual_fix():
-    """The fix is a power cycle of the grid meter, done at **a switch IN the
-    tack room** that feeds it (Andrew, 2026-08-10).
-
-    Two corrections are baked into this test, both from getting it wrong first:
-
-    1. The first version withheld the procedure entirely and pointed at Andrew,
-       because the install was genuinely unknown here. Right while unknown,
-       wrong to leave once known — "ring someone" costs a phone call every time
-       the fault recurs, and this one recurs.
-    2. The second version sent her to "its own small consumer unit above the
-       tack room roof". That is where the METER is, not where the SWITCH is.
-       She would have been on a roof looking for the wrong thing. The switch is
-       inside the tack room.
-
-    So this asserts the SWITCH and its location, and explicitly bans the roof
-    wording — a wrong location is worse than no location.
-    """
-    ctx = _render_block(_actions(_load())[0]["variables"], _mock(running="Running"), _ages(grid_age=2175, poll_age=2))
-    msg = ctx["household_message"]
-    low = msg.lower()
-    assert "switch" in low, f"must name the thing she operates: {msg}"
-    assert "tack room" in low, f"must say where that switch is: {msg}"
-    assert "roof" not in low, f"the switch is INSIDE the tack room — must not send her to the roof: {msg}"
-    assert "consumer unit" not in low, f"she operates a switch, not the consumer unit: {msg}"
-    print("PASS  household: names the tack-room switch, not the roof")
-
-
-def test_household_alert_is_not_critical():
-    """Critical overrides silent mode and Do Not Disturb. A meter that cannot
-    count is not an emergency — nothing is damaged and export revenue is
-    unaffected — and this can fire at 03:00 as easily as at noon."""
-    branch = _household_branch(_load())
-    for step in branch["then"]:
-        if str(step.get("action", "")).startswith("notify."):
-            crit = str(step["data"]["data"]["push"]["sound"]["critical"])
-            assert crit == "0", f"household alert must not be critical, got {crit}"
-    print("PASS  household: normal priority, not critical")
+def test_ac_zero_is_suppressed_only_with_a_live_ct():
+    """2026-11-22: DC-coupled PV->battery reads AC 0 while the battery is busy, so the
+    ac_power_zero trigger is suppressed - but ONLY with the battery visibly moving AND
+    the grid CT fresh (<30 s). At 14:17 the CT froze at 0.0 and AC read 0: a real
+    dropout that must still alert, so the CT-freshness term is not optional."""
+    auto = _load()
+    trig = next(t for t in _triggers(auto) if t.get("trigger", t.get("platform")) == "numeric_state")
+    assert trig.get("id") == "ac_power_zero", trig
+    _, step = _stop_guard(auto, "ac_power_zero")
+    guard_conditions = step["if"]
+    assert {"condition": "trigger", "id": "ac_power_zero"} in guard_conditions, guard_conditions
+    moving = next(c for c in guard_conditions if c.get("condition") == "or")["conditions"]
+    assert sorted(((c.get("above") or 0), (c.get("below") or 0)) for c in moving) == [(0, -0.2), (0.2, 0)], moving
+    assert "{{ grid_age_s | float(999) < 30 }}" in [c.get("value_template") for c in guard_conditions], guard_conditions
+    print("PASS  ac ~0: suppressed only for a moving battery with a live CT")
 
 
 # Sigenergy ESS 2.0 stores enum keys ("running", "environmental_abnormality") where
@@ -522,11 +475,8 @@ def test_state_trigger_accepts_both_spellings():
 
 def main():
     for t in (
-        test_dead_meter_alerts_the_people_on_site,
-        test_other_faults_stay_with_the_maintainer,
-        test_household_message_is_actionable_not_diagnostic,
-        test_household_message_names_the_actual_fix,
-        test_household_alert_is_not_critical,
+        test_dead_meter_is_handed_to_the_auto_reset,
+        test_ac_zero_is_suppressed_only_with_a_live_ct,
         test_dead_meter_is_detected_while_the_plant_runs_normally,
         test_dead_meter_outranks_a_shut_limit,
         test_live_meter_is_never_reported_dead,
