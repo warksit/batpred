@@ -214,6 +214,21 @@ pred_bat:
   # Automatically set to detect Wallbox and Zappi, if it doesn't match manually enter your sensor name
   # Also adjust car_charging_energy_scale if it's not in kwH to fix the units
   # car_charging_energy: 're:(sensor.myenergi_zappi_[0-9a-z]+_charge_added_session|sensor.wallbox_portal_added_energy)'
+  #
+  # 2026-12-17: NO CAR. Repurposed, as docs/predheat.md "Exclude Heat Pump load" prescribes:
+  # subtract the GSHP's space-heating energy from the historical house load, because PredHeat
+  # now forecasts it (load_forecast below). Without this the heat pump is counted twice.
+  # CH-only Modbus split, so the DHW reheat stays in the history (it is regular, not weather-driven).
+  # Needs switch.predbat_car_charging_hold ON (it is). Side effect: Predbat's "car cost today"
+  # reports the heating cost.
+  car_charging_energy:
+    - sensor.gshp_heating_electrical_energy
+
+  # 2026-12-17: PredHeat's weather-driven heating forecast, added on top of the history above.
+  # Replaces the cold-weather plugin (input_boolean.cold_weather_gshp_heating turned OFF same day),
+  # which only covered 04:00-08:00 and missed the 00:00-04:00 catch-up run on 12-16/17.
+  load_forecast:
+    - predheat.heat_energy$external
 
   num_cars: 0
 
@@ -484,7 +499,8 @@ pred_bat:
   mcp_secret: !secret mcp_secret
   mcp_port: 8199
 
-  # PredHeat — GSHP space-heating physics forecast (STANDALONE: not wired into load_forecast yet)
+  # PredHeat — GSHP space-heating physics forecast. WIRED into Predbat 2026-12-17 via load_forecast
+  # (predheat.heat_energy$external), with car_charging_energy subtracting the CH meter from history.
   # Setup interview + calibration notes 2026-07-08: .claude/plans/nested-wandering-gem.md
   # Placeholders to calibrate: flow_temp (read GSHP display), heat_volume (buffer label),
   # heat_loss_watts / heat_output / heat_loss_degrees (tune against real CH runs in season)
