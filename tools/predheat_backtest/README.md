@@ -1,0 +1,17 @@
+# PredHeat back-test (Mum's GSHP)
+
+Replays the live `PredHeat.run_simulation` (unmodified, imported from `apps/predbat/predheat.py`)
+once per night from 00:00 over the recorder's hourly history, and scores it against the CH-only
+meter (`sensor.gshp_heating_electrical_energy`) in 4 h blocks and for 00-08.
+
+- `./pull.sh` — read-only pull of hourly long-term statistics from the box into `data/` (gitignored).
+- `backtest.py` — harness + `LIVE` settings; `simulate(night, params)` is the one entry point.
+- `fit2.py` — refit of heat loss / gain / cooling / target, chronological hold-out, linear baseline.
+- `physics.py` — per-night decomposition: heat vs (indoor-outdoor), derived COP, heat curve, brine.
+- `fit3.py` — which physics change closes the cold-night gap (COP curve vs heat curve).
+- `verify_deploy.py` — scores the exact rounded settings being deployed against live.
+- `test_backtest.py` — harness self-checks (COP wiring).
+
+Limits: outdoor temperature is used as a perfect forecast and every forecast starts at midnight, so
+live error is somewhat larger. Derived COP has no heat meter behind it (flow/return dT x assumed
+flow). Two fits of the same model differ by up to ~0.2 kWh.

@@ -522,38 +522,40 @@ pred_bat:
     heating_energy: sensor.gshp_heating_electrical_energy   # Modbus split: CH only, excludes the DHW reheat (was the whole meter)
     heating_active: binary_sensor.gshp_heating_active       # template: gshp_mode == Heating (was meter > 500 W, which fired on DHW)
     smart_thermostat: False    # real system is dumb; timer blocks pre-06:00 running anyway
-    heat_cop: 4.5              # Dimplex SIH 11ME rated COP 4.5 at B0/W35; 9 kW / 4.5 = 2.0 kW electric (CH draw measured 1.85-2.14 kW, 2026-10-11)
-    heat_pump_efficiency:      # flat — ground source, outdoor temp irrelevant.
+    heat_cop: 4.76             # = max of the table below, so the table value IS the COP used (predheat scales heat_cop by table/max). 2026-12-19 back-test: was flat 4.5
+    heat_pump_efficiency:      # 2026-12-19: COP = 3.74 + 0.051 x outdoor C, fitted to 50 nights of derived COP (heat from flow/return dT x assumed flow - no heat meter).
+      # Ground source, but COP still falls in the cold: brine 19 -> 16 C and the heat curve lifts return 23 -> 27 C (night means, mild -> cold).
+      # Flat 4.5 under-forecast cold nights; this halves the cold gap in the back-test (.claude/predheat-backtest, fit3.py variant B).
       # MUST override EVERY default-table key: predheat MERGES this dict into the
       # default ASHP curve (then interpolates gaps) — a sparse table left default
       # dips between anchors and max=4.3 skewed cop_adjust (seen live 2026-07-13)
-      -20: 4.5
-      -18: 4.5
-      -16: 4.5
-      -14: 4.5
-      -12: 4.5
-      -10: 4.5
-      -8: 4.5
-      -6: 4.5
-      -4: 4.5
-      -2: 4.5
-      0: 4.5
-      2: 4.5
-      4: 4.5
-      6: 4.5
-      8: 4.5
-      10: 4.5
-      12: 4.5
-      14: 4.5
-      16: 4.5
-      18: 4.5
-      20: 4.5
+      -20: 2.72
+      -18: 2.82
+      -16: 2.92
+      -14: 3.03
+      -12: 3.13
+      -10: 3.23
+      -8: 3.33
+      -6: 3.43
+      -4: 3.54
+      -2: 3.64
+      0: 3.74
+      2: 3.84
+      4: 3.94
+      6: 4.05
+      8: 4.15
+      10: 4.25
+      12: 4.35
+      14: 4.45
+      16: 4.56
+      18: 4.66
+      20: 4.76
     heat_max_power: 9000       # thermal W; min==max models fixed-output on/off GSHP. 9 kW x COP 4.5 -> 2.0 kW in
     heat_min_power: 9000
     flow_temp: 35              # PLACEHOLDER — read real value off GSHP display next visit
     flow_difference_target: 5
-    heat_loss_watts: 269       # 2026-12-17 fit: 30 days CH-only elec vs (indoor-outdoor), E=1.43*dT-2.09 kWh/day, r=0.92, x COP 4.5. Was 130 (forecast ~half the meter)
-    heat_loss_degrees: 0.03    # default; calibrate from indoor cooling curve next cold spell
-    heat_gain_static: 391      # 2026-12-17 fit intercept (balance point dT 1.5C). Was 200
+    heat_loss_watts: 236       # 2026-12-19 back-test refit with the COP curve (50 nights, fit3.py B). Was 269 (2026-12-17 daily fit at flat COP 4.5), 130 before
+    heat_loss_degrees: 0.053   # 2026-12-19 back-test: house cools faster between runs than the 0.03 default
+    heat_gain_static: 765      # 2026-12-19 back-test (partly absorbs the room-vs-return-temp control mismatch). Was 391
     heat_output: 55000         # UFH at dT50; water 35 / room 21 -> correction ~0.2 -> ~11 kW emitted
     heat_volume: 300           # buffer (~200? check label) + UFH loops ~100 L; tune to cycle lengths

@@ -142,6 +142,7 @@ dateutil
 dayname
 daynumber
 daysymbol
+ddof
 deadband
 deadbanding
 deadbeefdeadbeef
@@ -528,6 +529,8 @@ plenticore
 pload
 pmeter
 poinv
+polyfit
+polyval
 popv
 postdata
 powercontrolmode
@@ -672,6 +675,7 @@ stdlib
 stepline
 stevekirtley
 Storion
+strftime
 Stromligning
 strptime
 strtod
