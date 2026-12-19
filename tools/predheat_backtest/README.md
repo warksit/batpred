@@ -15,3 +15,7 @@ meter (`sensor.gshp_heating_electrical_energy`) in 4 h blocks and for 00-08.
 Limits: outdoor temperature is used as a perfect forecast and every forecast starts at midnight, so
 live error is somewhat larger. Derived COP has no heat meter behind it (flow/return dT x assumed
 flow). Two fits of the same model differ by up to ~0.2 kWh.
+
+- `score_night.py [YYYY-MM-DD]` — scores the LIVE published 00-08 forecast for one night against the
+  meter (exit 2 on a miss over `--tolerance`). Run after 08:00 UTC.
+- `rolling.py [N]` — refits on the last N nights and compares against the old and deployed sets.
