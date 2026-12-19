@@ -2,7 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Weekly PredHeat refit REPORT (never changes settings). Sundays 09:17 local.
      Install: cp to ~/Library/LaunchAgents/ and `launchctl bootstrap gui/$(id -u) <path>`.
-     Remove:  `launchctl bootout gui/$(id -u)/com.predheat.weekly` and delete the copy. -->
+     Remove:  `launchctl bootout gui/$(id -u)/com.predheat.weekly` and delete the copy.
+     NEEDS a one-time macOS grant: the repo is under ~/Documents, which background jobs cannot open
+     until the venv's Python (Homebrew python@3.11 Python.app) has Full Disk Access. Without it the
+     job hangs in open() at interpreter start-up (seen 2026-12-19) and never reports. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
@@ -18,6 +21,8 @@
     <dict>
         <key>PATH</key>
         <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
