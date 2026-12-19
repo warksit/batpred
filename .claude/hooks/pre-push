@@ -26,6 +26,7 @@ no-orphan-tests|$ROOT/apps/predbat|python3 tests/test_all_tests_registered.py
 requirements-implemented|$ROOT/apps/predbat|python3 tests/test_requirements_implemented.py
 curtailment|$ROOT/apps/predbat|python3 tests/test_curtailment.py
 soc-keep-publish|$ROOT/apps/predbat|python3 tests/test_soc_keep_publish.py
+predheat-score|$ROOT/apps/predbat|python3 tests/test_predheat_score.py
 plugin-host-contract|$ROOT/apps/predbat|python3 tests/test_plugin_host_contract.py
 "
 

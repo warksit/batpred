@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Weekly PredHeat refit REPORT (never changes settings). Sundays 09:17 local.
+     Install: cp to ~/Library/LaunchAgents/ and `launchctl bootstrap gui/$(id -u) <path>`.
+     Remove:  `launchctl bootout gui/$(id -u)/com.predheat.weekly` and delete the copy. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.predheat.weekly</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/home/Documents/code/batpred/coverage/venv/bin/python</string>
+        <string>/Users/home/Documents/code/batpred/tools/predheat_backtest/weekly_report.py</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/home/Documents/code/batpred</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Weekday</key>
+        <integer>0</integer>
+        <key>Hour</key>
+        <integer>9</integer>
+        <key>Minute</key>
+        <integer>17</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/Users/home/Documents/code/batpred/tools/predheat_backtest/data/reports/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/home/Documents/code/batpred/tools/predheat_backtest/data/reports/launchd.log</string>
+</dict>
+</plist>

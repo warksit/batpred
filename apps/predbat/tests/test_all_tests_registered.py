@@ -40,6 +40,7 @@ OURS = (
     "test_yaml_*.py",
     "test_requirements_implemented.py",
     "test_soc_keep_publish.py",
+    "test_predheat_score.py",
     "test_plugin_host_contract.py",
 )
 

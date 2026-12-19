@@ -20,6 +20,9 @@ BLOCKS = [(0, 4), (4, 8), (8, 12), (12, 16), (16, 20), (20, 24)]
 
 
 def make_nights(d, first=dt.date(2026, 10, 29), last=dt.date(2026, 12, 18), skip=(dt.date(2026, 11, 3),)):
+    """Build per-night replay inputs between first and last (inclusive); last=None means the latest complete day."""
+    if last is None:
+        last = dt.datetime.fromtimestamp(max(d["elec_kwh"]), dt.timezone.utc).date()  # an incomplete last day is skipped below
     nights = []
     day = first
     while day <= last:
@@ -78,7 +81,9 @@ def simulate(night, p):
     ph.mode = "pump"
     ph.weather_compensation_enabled = "wc_a" in p
     ph.weather_compensation = {k: p["wc_a"] + p["wc_b"] * k for k in range(-20, 21)} if "wc_a" in p else {}
-    if "cop_a" in p:
+    if "cop_table" in p:
+        ph.heat_pump_efficiency = PredHeat.fill_table_gaps(ph, {int(k): float(v) for k, v in p["cop_table"].items()})
+    elif "cop_a" in p:
         ph.heat_pump_efficiency = {k: max(1.5, p["cop_a"] + p["cop_b"] * k) for k in range(-20, 21)}
     else:
         ph.heat_pump_efficiency = {k: p["cop"] for k in range(-20, 21)}
@@ -94,7 +99,7 @@ def simulate(night, p):
     ph.heat_volume = p["heat_volume"]
     ph.heat_max_power = p["heat_power"]
     ph.heat_min_power = p["heat_power"]
-    ph.heat_cop = ph.heat_pump_efficiency_max
+    ph.heat_cop = p.get("heat_cop", ph.heat_pump_efficiency_max)
     ph.run_simulation(night["vol0"], False, save="best")
     res = cap.store["predheat.heat_energy"][1]["results"]
     temps = cap.store["predheat.internal_temp"][1]["results"]

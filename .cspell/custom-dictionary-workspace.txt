@@ -66,6 +66,7 @@ bisectable
 Bitwarden
 BLAS
 boostable
+bootout
 Bottlecap
 brickatius
 britkat1980
@@ -502,6 +503,7 @@ openapi
 openrouter
 openweathermap
 Opticaster
+osascript
 overclaim
 overdrains
 overfitting

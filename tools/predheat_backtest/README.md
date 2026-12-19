@@ -19,3 +19,9 @@ flow). Two fits of the same model differ by up to ~0.2 kWh.
 - `score_night.py [YYYY-MM-DD]` — scores the LIVE published 00-08 forecast for one night against the
   meter (exit 2 on a miss over `--tolerance`). Run after 08:00 UTC.
 - `rolling.py [N]` — refits on the last N nights and compares against the old and deployed sets.
+- `weekly_report.py` — weekly refit REPORT: replays the deployed settings (read from the
+  `mum-apps.yaml` mirror) and two refit candidates, scores them on the held-out last week and
+  only ever suggests. Scheduled by `com.predheat.weekly.plist` (Sundays 09:17, launchd).
+
+Live daily score and drift alert: `apps/predbat/predheat_score_plugin.py` on the box publishes
+`sensor.predbat_predheat_score`. Move its `SETTINGS_SINCE` forward at every retune.
